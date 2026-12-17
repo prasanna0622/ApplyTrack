@@ -13,57 +13,116 @@ const allowedStatuses = [
   "Rejected",
 ];
 
-const validateApplication = (data) => {
-  const { company, role, status } = data;
+const allowedFields = [
+  "company",
+  "role",
+  "location",
+  "status",
+  "date",
+  "interviewDate",
+  "notes",
+];
+
+const isValidDate = (value) => {
+  if (value === "") return true;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+};
+
+const validateApplication = (data, isUpdate = false) => {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return "Invalid request data.";
+  }
+
+  const unknownFields = Object.keys(data).filter(
+    (field) => !allowedFields.includes(field)
+  );
+
+  if (unknownFields.length > 0) {
+    return `Unexpected field: ${unknownFields[0]}.`;
+  }
+
+  if (Object.keys(data).length === 0) {
+    return "Please provide at least one field to update.";
+  }
 
   if (
-    typeof company !== "string" ||
-    !company.trim() ||
-    typeof role !== "string" ||
-    !role.trim()
+    !isUpdate &&
+    (
+      typeof data.company !== "string" ||
+      !data.company.trim() ||
+      typeof data.role !== "string" ||
+      !data.role.trim()
+    )
   ) {
     return "Company name and job role are required.";
   }
 
-  if (status && !allowedStatuses.includes(status)) {
+  if (
+    isUpdate &&
+    (
+      (data.company !== undefined &&
+        (typeof data.company !== "string" || !data.company.trim())) ||
+      (data.role !== undefined &&
+        (typeof data.role !== "string" || !data.role.trim()))
+    )
+  ) {
+    return "Company name and job role cannot be empty.";
+  }
+
+  for (const field of allowedFields) {
+    if (data[field] !== undefined && typeof data[field] !== "string") {
+      return `${field} must be a text value.`;
+    }
+  }
+
+  if (
+    data.status !== undefined &&
+    !allowedStatuses.includes(data.status)
+  ) {
     return "Invalid status. Choose Applied, Interview, Selected, or Rejected.";
   }
 
-  const optionalFields = [
-    "location",
-    "date",
-    "interviewDate",
-    "notes",
-  ];
-
-  for (const field of optionalFields) {
+  for (const field of ["date", "interviewDate"]) {
     if (
       data[field] !== undefined &&
-      typeof data[field] !== "string"
+      !isValidDate(data[field])
     ) {
-      return `${field} must be a text value.`;
+      return `${field} must use the YYYY-MM-DD date format.`;
     }
   }
 
   return null;
 };
 
-// Protect all application routes
 router.use(authMiddleware);
 
-// GET: Fetch applications belonging to logged-in user
+// GET: Fetch logged-in user's applications
 router.get("/", async (req, res) => {
   try {
     const applications = await Application.find({
       userId: req.userId,
     }).sort({ createdAt: -1 });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       applications,
     });
   } catch (error) {
-    res.status(500).json({
+    console.error("Fetch applications error:", error.message);
+
+    return res.status(500).json({
       success: false,
       message: "Failed to fetch applications.",
     });
@@ -86,27 +145,29 @@ router.post("/", async (req, res) => {
       userId: req.userId,
       company: req.body.company.trim(),
       role: req.body.role.trim(),
-      location: req.body.location || "",
+      location: req.body.location?.trim() || "",
       status: req.body.status || "Applied",
       date: req.body.date || "",
       interviewDate: req.body.interviewDate || "",
-      notes: req.body.notes || "",
+      notes: req.body.notes?.trim() || "",
     });
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       message: "Application added successfully.",
       application,
     });
   } catch (error) {
-    res.status(500).json({
+    console.error("Add application error:", error.message);
+
+    return res.status(500).json({
       success: false,
       message: "Failed to add application.",
     });
   }
 });
 
-// PUT: Update an existing application
+// PUT: Update one or more fields of an application
 router.put("/:id", async (req, res) => {
   try {
     const { id } = req.params;
@@ -118,7 +179,7 @@ router.put("/:id", async (req, res) => {
       });
     }
 
-    const validationError = validateApplication(req.body);
+    const validationError = validateApplication(req.body, true);
 
     if (validationError) {
       return res.status(400).json({
@@ -127,20 +188,30 @@ router.put("/:id", async (req, res) => {
       });
     }
 
+    const updateData = { ...req.body };
+
+    if (updateData.company !== undefined) {
+      updateData.company = updateData.company.trim();
+    }
+
+    if (updateData.role !== undefined) {
+      updateData.role = updateData.role.trim();
+    }
+
+    if (updateData.location !== undefined) {
+      updateData.location = updateData.location.trim();
+    }
+
+    if (updateData.notes !== undefined) {
+      updateData.notes = updateData.notes.trim();
+    }
+
     const application = await Application.findOneAndUpdate(
       {
         _id: id,
         userId: req.userId,
       },
-      {
-        company: req.body.company.trim(),
-        role: req.body.role.trim(),
-        location: req.body.location || "",
-        status: req.body.status || "Applied",
-        date: req.body.date || "",
-        interviewDate: req.body.interviewDate || "",
-        notes: req.body.notes || "",
-      },
+      { $set: updateData },
       {
         new: true,
         runValidators: true,
@@ -154,20 +225,22 @@ router.put("/:id", async (req, res) => {
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Application updated successfully.",
       application,
     });
   } catch (error) {
-    res.status(500).json({
+    console.error("Update application error:", error.message);
+
+    return res.status(500).json({
       success: false,
       message: "Failed to update application.",
     });
   }
 });
 
-// DELETE: Delete an application
+// DELETE: Delete an application belonging to the logged-in user
 router.delete("/:id", async (req, res) => {
   try {
     const { id } = req.params;
@@ -191,12 +264,14 @@ router.delete("/:id", async (req, res) => {
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Application deleted successfully.",
     });
   } catch (error) {
-    res.status(500).json({
+    console.error("Delete application error:", error.message);
+
+    return res.status(500).json({
       success: false,
       message: "Failed to delete application.",
     });

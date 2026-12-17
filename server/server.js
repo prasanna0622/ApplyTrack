@@ -9,10 +9,40 @@ import authRoutes from "./routes/authRoutes.js";
 
 dotenv.config();
 
+// Validate required environment variables
+const requiredEnvVars = ["MONGO_URI", "JWT_SECRET"];
+
+const missingEnvVars = requiredEnvVars.filter(
+  (variable) => !process.env[variable]
+);
+
+if (missingEnvVars.length > 0) {
+  console.error(
+    `Missing required environment variables: ${missingEnvVars.join(", ")}`
+  );
+  process.exit(1);
+}
+
+// Check JWT secret strength
+if (process.env.JWT_SECRET.length < 32) {
+  console.error("JWT_SECRET must contain at least 32 characters.");
+  process.exit(1);
+}
+
 const app = express();
 
-app.use(cors());
-app.use(express.json());
+// Restrict requests to the frontend origin
+const allowedOrigin =
+  process.env.CLIENT_URL || "http://localhost:5173";
+
+app.use(
+  cors({
+    origin: allowedOrigin,
+  })
+);
+
+// Limit incoming JSON request size
+app.use(express.json({ limit: "10kb" }));
 
 // Authentication routes
 app.use("/api/auth", authRoutes);
@@ -32,6 +62,16 @@ app.get("/", (req, res) => {
   });
 });
 
+// Global error handler
+app.use((err, req, res, next) => {
+  console.error("Unhandled server error:", err);
+
+  res.status(500).json({
+    success: false,
+    message: "An unexpected server error occurred.",
+  });
+});
+
 // Connect MongoDB and start server
 mongoose
   .connect(process.env.MONGO_URI)
@@ -46,4 +86,5 @@ mongoose
   })
   .catch((error) => {
     console.error("MongoDB connection failed:", error.message);
+    process.exit(1);
   });
